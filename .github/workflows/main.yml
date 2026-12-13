@@ -1,0 +1,499 @@
+name: Build Roblox Studio Style APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate Roblox Studio Android project
+        run: |
+          mkdir -p app/src/main/java/com/studio/mobile
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement {
+            repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+            repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "StudioMobile"
+          include(":app")
+          EOF
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+            id("com.android.application") version "8.5.2" apply false
+            id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          EOF
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
+            id("com.android.application")
+            id("org.jetbrains.kotlin.android")
+          }
+          android {
+            namespace = "com.studio.mobile"
+            compileSdk = 34
+            defaultConfig {
+              applicationId = "com.studio.mobile"
+              minSdk = 24
+              targetSdk = 34
+              versionCode = 1
+              versionName = "1.0.0"
+            }
+            compileOptions {
+              sourceCompatibility = JavaVersion.VERSION_17
+              targetCompatibility = JavaVersion.VERSION_17
+            }
+            kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+            implementation("androidx.appcompat:appcompat:1.7.0")
+          }
+          EOF
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <queries><package android:name="com.roblox.client" /></queries>
+            <application
+              android:label="Studio Mobile"
+              android:theme="@style/Theme.AppCompat.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN" />
+                  <category android:name="android.intent.category.LAUNCHER" />
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat << 'EOF' > app/src/main/java/com/studio/mobile/MainActivity.kt
+          package com.studio.mobile
+
+          import android.app.AlertDialog
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.RectF
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.net.Uri
+          import android.os.Bundle
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.View
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.HorizontalScrollView
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.appcompat.app.AppCompatActivity
+          import kotlin.math.abs
+
+          data class StudioPart(
+            var name: String,
+            var x: Float,
+            var y: Float,
+            var w: Float,
+            var h: Float,
+            var rot: Float,
+            var colorHex: String,
+            var anchored: Boolean = true
+          )
+
+          class ViewportView(context: Context, private val onSelect: (StudioPart?) -> Unit) : View(context) {
+            val parts = mutableListOf(
+              StudioPart("Baseplate", 60f, 380f, 560f, 44f, 0f, "#4B5563", true),
+              StudioPart("SpawnLocation", 280f, 336f, 120f, 44f, 0f, "#3B82F6", true)
+            )
+            var selected: StudioPart? = parts.last()
+            var activeTool: String = "Select"
+            var isPlaying: Boolean = false
+
+            private val gridPaint = Paint().apply { color = Color.parseColor("#2A2E39"); strokeWidth = 2f }
+            private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            private val selPaint = Paint().apply {
+              color = Color.parseColor("#38BDF8"); style = Paint.Style.STROKE; strokeWidth = 5f
+            }
+            private var lastX = 0f
+            private var lastY = 0f
+
+            override fun onDraw(canvas: Canvas) {
+              super.onDraw(canvas)
+              canvas.drawColor(Color.parseColor("#181B22"))
+              var gx = 0f
+              while (gx < width) { canvas.drawLine(gx, 0f, gx, height.toFloat(), gridPaint); gx += 48f }
+              var gy = 0f
+              while (gy < height) { canvas.drawLine(0f, gy, width.toFloat(), gy, gridPaint); gy += 48f }
+
+              parts.forEach { p ->
+                canvas.save()
+                val cx = p.x + p.w / 2f
+                val cy = p.y + p.h / 2f
+                canvas.rotate(p.rot, cx, cy)
+                fillPaint.color = Color.parseColor(p.colorHex)
+                val rect = RectF(p.x, p.y, p.x + p.w, p.y + p.h)
+                canvas.drawRect(rect, fillPaint)
+                if (p == selected && !isPlaying) canvas.drawRect(rect, selPaint)
+                canvas.restore()
+              }
+
+              if (isPlaying) {
+                var moved = false
+                parts.forEach { p ->
+                  if (!p.anchored && p.y + p.h < 380f) {
+                    p.y += 6f
+                    moved = true
+                  }
+                }
+                if (moved) postInvalidateDelayed(16)
+              }
+            }
+
+            override fun onTouchEvent(event: MotionEvent): Boolean {
+              if (isPlaying) return true
+              when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                  lastX = event.x; lastY = event.y
+                  selected = parts.lastOrNull { p ->
+                    event.x >= p.x && event.x <= p.x + p.w && event.y >= p.y && event.y <= p.y + p.h
+                  }
+                  onSelect(selected)
+                  invalidate()
+                }
+                MotionEvent.ACTION_MOVE -> {
+                  val p = selected ?: return true
+                  val dx = event.x - lastX
+                  val dy = event.y - lastY
+                  when (activeTool) {
+                    "Move" -> { p.x += dx; p.y += dy }
+                    "Scale" -> {
+                      p.w = (p.w + dx).coerceAtLeast(32f)
+                      p.h = (p.h + dy).coerceAtLeast(24f)
+                    }
+                    "Rotate" -> { p.rot = (p.rot + dx * 0.5f) % 360f }
+                    else -> { if (abs(dx) > 4 || abs(dy) > 4) { p.x += dx; p.y += dy } }
+                  }
+                  lastX = event.x; lastY = event.y
+                  onSelect(p)
+                  invalidate()
+                }
+              }
+              return true
+            }
+          }
+
+          class MainActivity : AppCompatActivity() {
+            private val rbxPkg = "com.roblox.client"
+            private lateinit var viewport: ViewportView
+            private lateinit var tvSelectedInfo: TextView
+            private lateinit var tvToolBadge: TextView
+            private lateinit var explorerBox: LinearLayout
+            private lateinit var scriptInput: EditText
+            private lateinit var panelViewport: LinearLayout
+            private lateinit var panelExplorer: LinearLayout
+            private lateinit var panelScript: LinearLayout
+            private lateinit var panelConnect: LinearLayout
+            private lateinit var btnPlay: Button
+
+            private val ribbonButtons = mutableListOf<Button>()
+            private val dockButtons = mutableListOf<Button>()
+
+            override fun onCreate(savedInstanceState: Bundle?) {
+              super.onCreate(savedInstanceState)
+              val root = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(Color.parseColor("#111318"))
+                setPadding(24, 36, 24, 24)
+              }
+
+              // Top Studio Header + Play/Stop
+              val topBar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(8, 0, 8, 16)
+              }
+              val title = TextView(this).apply {
+                text = "Studio Mobile"
+                textSize = 19f
+                setTextColor(Color.WHITE)
+                setTypeface(null, Typeface.BOLD)
+              }
+              tvToolBadge = TextView(this).apply {
+                text = "Tool: Select"
+                textSize = 12f
+                setTextColor(Color.parseColor("#38BDF8"))
+                setPadding(16, 0, 16, 0)
+              }
+              btnPlay = makeBtn("▶ Play", "#16A34A") { togglePlay() }
+              topBar.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+              topBar.addView(tvToolBadge)
+              topBar.addView(btnPlay)
+              root.addView(topBar)
+
+              // Ribbon Toolbar (Home / Tools)
+              val ribbonScroll = HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                background = roundedBg("#1E222B", 14f)
+                setPadding(8, 8, 8, 8)
+              }
+              val ribbonRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+              listOf("Select", "Move", "Scale", "Rotate").forEach { tool ->
+                val b = makeToolBtn(tool) {
+                  viewport.activeTool = tool
+                  tvToolBadge.text = "Tool: $tool"
+                  highlightRibbon(tool)
+                }
+                ribbonButtons.add(b)
+                ribbonRow.addView(b, lpMarginEnd(8))
+              }
+              ribbonRow.addView(makeBtn("+ Part", "#2563EB") { addNewPart() }, lpMarginEnd(8))
+              ribbonRow.addView(makeBtn("Color", "#374151") { cycleColor() }, lpMarginEnd(8))
+              ribbonRow.addView(makeBtn("Anchor", "#374151") { toggleAnchor() }, lpMarginEnd(8))
+              ribbonRow.addView(makeBtn("Delete", "#DC2626") { deleteSelected() })
+              ribbonScroll.addView(ribbonRow)
+              root.addView(ribbonScroll, lpBottom(12))
+
+              // Dock Switcher (Viewport / Explorer / Script / Roblox Connect)
+              val dockRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+              listOf("Viewport", "Explorer", "Luau Script", "Roblox").forEachIndexed { idx, name ->
+                val b = makeToolBtn(name) { switchPanel(idx) }
+                dockButtons.add(b)
+                dockRow.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                  marginStart = 4; marginEnd = 4
+                })
+              }
+              root.addView(dockRow, lpBottom(12))
+
+              // PANEL 0: 3D-style Viewport + Properties bar
+              panelViewport = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+              tvSelectedInfo = TextView(this).apply {
+                textSize = 13f
+                setTextColor(Color.parseColor("#CBD5E1"))
+                background = roundedBg("#1E222B", 12f)
+                setPadding(20, 14, 20, 14)
+              }
+              viewport = ViewportView(this) { part -> updateSelectedInfo(part) }
+              panelViewport.addView(viewport, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 760))
+              panelViewport.addView(tvSelectedInfo, lpTop(10))
+              root.addView(panelViewport, lpWeight1())
+
+              // PANEL 1: Explorer & Properties
+              panelExplorer = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+              }
+              val expScroll = ScrollView(this)
+              explorerBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+              expScroll.addView(explorerBox)
+              panelExplorer.addView(makeLabel("Workspace Explorer (แตะเพื่อเลือก Part)"), lpBottom(10))
+              panelExplorer.addView(expScroll)
+              root.addView(panelExplorer, lpWeight1())
+
+              // PANEL 2: Luau Script Editor
+              panelScript = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+              }
+              panelScript.addView(makeLabel("StarterPlayerScripts / MainScript.lua"), lpBottom(10))
+              scriptInput = EditText(this).apply {
+                setText("-- Luau Script Example\nlocal part = workspace:FindFirstChild(\"SpawnLocation\")\nprint(\"Studio Mobile Ready!\")")
+                setTextColor(Color.parseColor("#A7F3D0"))
+                background = roundedBg("#181B22", 16f)
+                setPadding(24, 24, 24, 24)
+                gravity = Gravity.TOP
+                minLines = 12
+                typeface = Typeface.MONOSPACE
+              }
+              val btnCopyScript = makeBtn("คัดลอกโค้ด Luau ไปใช้ใน Studio บน PC", "#2563EB") {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("Luau", scriptInput.text.toString()))
+                Toast.makeText(this, "คัดลอกสคริปต์แล้ว", Toast.LENGTH_SHORT).show()
+              }
+              panelScript.addView(scriptInput, lpBottom(14))
+              panelScript.addView(btnCopyScript)
+              root.addView(panelScript, lpWeight1())
+
+              // PANEL 3: Legal Roblox Connect
+              panelConnect = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+              }
+              panelConnect.addView(makeLabel("เชื่อมต่อกับ Roblox อย่างถูกกฎหมาย"), lpBottom(14))
+              panelConnect.addView(makeBtn("เปิด Roblox Creator Hub (create.roblox.com)", "#2563EB") {
+                openUrl("https://create.roblox.com/")
+              }, lpBottom(12))
+              panelConnect.addView(makeBtn("ล็อกอิน / จัดการบัญชี Roblox ทางการ", "#1E222B") {
+                openUrl("https://www.roblox.com/login")
+              }, lpBottom(12))
+              panelConnect.addView(makeBtn("เปิดแอป Roblox บนมือถือ", "#16A34A") {
+                openRobloxApp()
+              }, lpBottom(12))
+              panelConnect.addView(makeBtn("คู่มือเขียนสคริปต์ Luau (Roblox Docs)", "#1E222B") {
+                openUrl("https://create.roblox.com/docs")
+              })
+              root.addView(panelConnect, lpWeight1())
+
+              setContentView(root)
+              highlightRibbon("Select")
+              switchPanel(0)
+              updateSelectedInfo(viewport.selected)
+            }
+
+            private fun roundedBg(hex: String, radius: Float) = GradientDrawable().apply {
+              setColor(Color.parseColor(hex)); cornerRadius = radius
+            }
+
+            private fun makeLabel(t: String) = TextView(this).apply {
+              text = t; textSize = 15f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD)
+            }
+
+            private fun makeBtn(t: String, hex: String, onClick: () -> Unit) = Button(this).apply {
+              text = t; setTextColor(Color.WHITE); textSize = 13f; isAllCaps = false
+              background = roundedBg(hex, 12f); setPadding(24, 18, 24, 18)
+              setOnClickListener { onClick() }
+            }
+
+            private fun makeToolBtn(t: String, onClick: () -> Unit) = Button(this).apply {
+              text = t; setTextColor(Color.WHITE); textSize = 12f; isAllCaps = false
+              background = roundedBg("#2A2F3A", 10f); setPadding(20, 14, 20, 14)
+              setOnClickListener { onClick() }
+            }
+
+            private fun lpMarginEnd(dp: Int) = LinearLayout.LayoutParams(
+              LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp }
+
+            private fun lpBottom(dp: Int) = LinearLayout.LayoutParams(
+              LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp }
+
+            private fun lpTop(dp: Int) = LinearLayout.LayoutParams(
+              LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp }
+
+            private fun lpWeight1() = LinearLayout.LayoutParams(
+              LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+
+            private fun highlightRibbon(active: String) {
+              ribbonButtons.forEach { b ->
+                b.background = roundedBg(if (b.text == active) "#0284C7" else "#2A2F3A", 10f)
+              }
+            }
+
+            private fun switchPanel(idx: Int) {
+              panelViewport.visibility = if (idx == 0) View.VISIBLE else View.GONE
+              panelExplorer.visibility = if (idx == 1) View.VISIBLE else View.GONE
+              panelScript.visibility = if (idx == 2) View.VISIBLE else View.GONE
+              panelConnect.visibility = if (idx == 3) View.VISIBLE else View.GONE
+              dockButtons.forEachIndexed { i, b ->
+                b.background = roundedBg(if (i == idx) "#2563EB" else "#1E222B", 10f)
+              }
+              if (idx == 1) refreshExplorer()
+            }
+
+            private fun addNewPart() {
+              val n = viewport.parts.size + 1
+              val p = StudioPart("Part$n", 240f, 120f, 96f, 96f, 0f, "#EF4444", false)
+              viewport.parts.add(p)
+              viewport.selected = p
+              viewport.invalidate()
+              updateSelectedInfo(p)
+            }
+
+            private fun cycleColor() {
+              val p = viewport.selected ?: return
+              val colors = listOf("#3B82F6", "#EF4444", "#22C55E", "#EAB308", "#A855F7", "#4B5563")
+              val next = colors[(colors.indexOf(p.colorHex) + 1) % colors.size]
+              p.colorHex = next
+              viewport.invalidate()
+              updateSelectedInfo(p)
+            }
+
+            private fun toggleAnchor() {
+              val p = viewport.selected ?: return
+              p.anchored = !p.anchored
+              updateSelectedInfo(p)
+            }
+
+            private fun deleteSelected() {
+              val p = viewport.selected ?: return
+              viewport.parts.remove(p)
+              viewport.selected = viewport.parts.lastOrNull()
+              viewport.invalidate()
+              updateSelectedInfo(viewport.selected)
+            }
+
+            private fun togglePlay() {
+              viewport.isPlaying = !viewport.isPlaying
+              btnPlay.text = if (viewport.isPlaying) "■ Stop" else "▶ Play"
+              btnPlay.background = roundedBg(if (viewport.isPlaying) "#DC2626" else "#16A34A", 12f)
+              viewport.invalidate()
+            }
+
+            private fun updateSelectedInfo(p: StudioPart?) {
+              tvSelectedInfo.text = if (p == null) {
+                "Properties: ยังไม่ได้เลือก Part"
+              } else {
+                "Properties • ${p.name} | Pos(${p.x.toInt()}, ${p.y.toInt()}) | Size(${p.w.toInt()}x${p.h.toInt()}) | Rot:${p.rot.toInt()}° | Anchored:${p.anchored}"
+              }
+            }
+
+            private fun refreshExplorer() {
+              explorerBox.removeAllViews()
+              viewport.parts.forEach { p ->
+                val tag = if (p == viewport.selected) " [Selected]" else ""
+                val b = makeBtn("Part: ${p.name}$tag", if (p == viewport.selected) "#1D4ED8" else "#1E222B") {
+                  viewport.selected = p
+                  updateSelectedInfo(p)
+                  switchPanel(0)
+                }
+                explorerBox.addView(b, lpBottom(10))
+              }
+            }
+
+            private fun openUrl(url: String) {
+              startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+
+            private fun openRobloxApp() {
+              val launch = packageManager.getLaunchIntentForPackage(rbxPkg)
+              if (launch != null) {
+                startActivity(launch)
+              } else {
+                openUrl("https://play.google.com/store/apps/details?id=$rbxPkg")
+              }
+            }
+          }
+          EOF
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-mobile-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
